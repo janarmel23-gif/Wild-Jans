@@ -2662,6 +2662,164 @@
           font-size: 10px;
         }
       }
+      /* phones in landscape (short screens, e.g. iPhone Safari with its bars showing):
+         one row of small icon buttons under EXIT, smaller touch buttons and a slim
+         bottom bar, so the controls never overlap and the arena gets the most room */
+      @media (max-height: 420px) {
+        #exitBtn {
+          top: 6px;
+          right: 8px;
+          padding: 5px 10px;
+          font-size: 13px;
+        }
+        #socialBtns {
+          top: 44px;
+          right: 8px;
+          width: auto;
+          flex-direction: row;
+          flex-wrap: nowrap;
+          gap: 4px;
+        }
+        #socialBtns .iconbtn {
+          width: 30px;
+          height: 30px;
+          font-size: 14px;
+        }
+        #hint {
+          display: none;
+        }
+        #banner {
+          top: 44px;
+          font-size: 22px;
+        }
+        #tCircle {
+          width: 38px;
+          height: 38px;
+          border-width: 3px;
+        }
+        #tCircle b {
+          font-size: 17px;
+        }
+        .hudpill {
+          font-size: 12px;
+          padding: 1px 7px;
+        }
+        #touchCtl {
+          bottom: 6px;
+          padding: 0 8px;
+        }
+        #touchCtl .grp {
+          gap: 6px;
+        }
+        .tbtn {
+          width: 42px;
+          height: 42px;
+          font-size: 17px;
+          border-width: 2px;
+        }
+        .tbtn.fire {
+          width: 58px;
+          height: 58px;
+          font-size: 15px;
+        }
+        #hud {
+          height: 52px;
+          gap: 3px;
+          padding: 2px 3px max(2px, calc(env(safe-area-inset-bottom) / 2));
+          border-top-width: 3px;
+        }
+        #cards {
+          gap: 3px;
+        }
+        .pcard {
+          width: 76px;
+          border-width: 2px;
+        }
+        .pcard canvas {
+          width: 28px;
+          height: 28px;
+          bottom: 9px;
+        }
+        .pc-name {
+          font-size: 10px;
+          padding: 1px 4px 0;
+        }
+        .pc-rank {
+          font-size: 9px;
+          padding: 0 4px;
+        }
+        .pc-hp {
+          height: 6px;
+          bottom: 2px;
+        }
+        #wpanel {
+          gap: 3px;
+        }
+        .wbt {
+          width: 50px;
+        }
+        .wbt .ic {
+          font-size: 16px;
+          line-height: 20px;
+        }
+        .wbt .wn {
+          font-size: 8px;
+        }
+        .wbt .am {
+          font-size: 11px;
+          bottom: 6px;
+        }
+        .bigw {
+          width: 54px;
+          font-size: 10px;
+        }
+        #snackBtn {
+          width: 52px;
+          font-size: 8px;
+        }
+        #snackBtn span {
+          font-size: 15px;
+        }
+      }
+      /* narrow phones held upright: the turn timer sits under the wind so they never overlap */
+      @media (orientation: portrait) and (max-width: 520px) {
+        #topHud {
+          top: 50px;
+        }
+        #banner {
+          top: 128px;
+        }
+      }
+      /* "play full screen" guide (iPhone Safari cannot hide its own bars) */
+      .fsbox {
+        width: min(440px, 100%);
+        text-align: center;
+      }
+      .fsbox ol {
+        text-align: left;
+        margin: 8px 0 8px 22px;
+        padding: 0;
+        font-weight: 800;
+        line-height: 1.55;
+      }
+      .fsbox .shr {
+        display: inline-block;
+        padding: 0 6px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.18);
+      }
+      @media (max-height: 420px) {
+        .fsbox {
+          font-size: 13px;
+        }
+        .fsbox .ph {
+          font-size: 18px;
+        }
+        .fsbox ol {
+          margin: 4px 0 4px 20px;
+          line-height: 1.35;
+        }
+      }
     </style>
   </head>
   <body>
@@ -2955,6 +3113,22 @@
         <div class="endbtns">
           <button class="btn" id="mmStart" type="button" hidden>START NOW</button
           ><button class="btn red" id="mmCancel" type="button">CANCEL</button>
+        </div>
+      </div>
+    </div>
+    <div id="fsOv" class="modal" hidden>
+      <div class="panel fsbox">
+        <h3 class="ph">📲 PLAY FULL SCREEN</h3>
+        <p class="note">iPhone Safari keeps its address bar on screen. To use the whole screen:</p>
+        <ol>
+          <li>Tap Safari's <b>Share</b> button <span class="shr">⬆︎</span></li>
+          <li>Choose <b>Add to Home Screen</b>, then <b>Add</b></li>
+          <li>Open <b>Wild Jans</b> from your home screen and log in once</li>
+        </ol>
+        <p class="note">It opens full screen like an app. Your progress is saved in your account.</p>
+        <div class="endbtns">
+          <button class="btn" id="fsOk" type="button">GOT IT</button
+          ><button class="btn blue" id="fsNever" type="button">DON'T SHOW AGAIN</button>
         </div>
       </div>
     </div>
@@ -9988,7 +10162,7 @@
         if (!(d.fullscreenElement || d.webkitFullscreenElement)) {
           const req = el.requestFullscreen || el.webkitRequestFullscreen;
           if (!req) {
-            toast('Tip: use "Add to Home Screen" for full screen on this device.');
+            showFsGuide();
             return;
           }
           Promise.resolve(req.call(el))
@@ -10001,6 +10175,45 @@
         } else (d.exitFullscreen || d.webkitExitFullscreen).call(d);
       }
       document.querySelectorAll('.fsbtn').forEach((b) => (b.onclick = toggleFullscreen));
+      // Full screen on phones: Android phones and tablets switch to full screen when a match
+      // starts. iPhone Safari has no full-screen option for pages, so iPhone players get a
+      // short "Add to Home Screen" guide; the home-screen app opens with no Safari bars.
+      const FS_STANDALONE =
+        matchMedia('(display-mode: fullscreen)').matches ||
+        matchMedia('(display-mode: standalone)').matches ||
+        navigator.standalone === true;
+      const FS_API = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+      const FS_TOUCH = matchMedia('(pointer: coarse)').matches;
+      let fsGuideShown = false;
+      function showFsGuide() {
+        fsGuideShown = true;
+        $('#fsOv').hidden = false;
+      }
+      function maybeFsGuide() {
+        if (!FS_TOUCH || FS_STANDALONE || FS_API || fsGuideShown) return;
+        try {
+          if (localStorage.getItem('wildjans_fsguide') === 'off') return;
+        } catch (e) {}
+        showFsGuide();
+      }
+      $('#fsOk').onclick = () => ($('#fsOv').hidden = true);
+      $('#fsNever').onclick = () => {
+        try {
+          localStorage.setItem('wildjans_fsguide', 'off');
+        } catch (e) {}
+        $('#fsOv').hidden = true;
+      };
+      // full screen has to start inside a tap, so it rides on the tap that starts a match
+      document.addEventListener(
+        'click',
+        (e) => {
+          if (!FS_TOUCH || FS_STANDALONE || !FS_API) return;
+          if (!e.target.closest || !e.target.closest('#playBots, #playOnline, #roomBtn, #againBtn')) return;
+          const d = document;
+          if (!(d.fullscreenElement || d.webkitFullscreenElement)) toggleFullscreen();
+        },
+        true
+      );
       $('#rotateOk').onclick = () => {
         rotateDismissed = true;
         checkRotate();
@@ -14776,6 +14989,7 @@
         Econ.refresh().then(() => {
           if (profile && !$('#lobby').hidden) renderLobby();
         });
+        maybeFsGuide();
       }
       function renderLobby() {
         $('#lbCoins').textContent = profile.coins;
