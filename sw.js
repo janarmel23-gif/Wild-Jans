@@ -1,8 +1,8 @@
 // Wild Jans service worker: lets the game install as an app and open offline.
 // The page itself is always fetched fresh when online, so GitHub updates show up right away.
-const CACHE = 'wildjans-v1';
+const CACHE = 'wildjans-v2';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
-const CDN = /(^|\.)(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net)$/;
+const CDN = /(^|\.)(fonts\.googleapis\.com|fonts\.gstatic\.com|www\.gstatic\.com)$/;
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -35,7 +35,7 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // our own files, fonts and the Supabase library: serve from cache, refresh in the background
+  // our own files, fonts and the Firebase library: serve from cache, refresh in the background
   if (url.origin === self.location.origin || CDN.test(url.hostname)) {
     e.respondWith(
       caches.open(CACHE).then(async c => {
@@ -47,5 +47,5 @@ self.addEventListener('fetch', e => {
       })
     );
   }
-  // everything else (Supabase API, realtime) goes straight to the network
+  // everything else (Google Sheets saves, Firebase live data) goes straight to the network
 });

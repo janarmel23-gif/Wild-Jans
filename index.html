@@ -2682,9 +2682,6 @@
           <label class="field" id="fUser"
             ><span>Username</span><input id="inUser" maxlength="16" autocomplete="username"
           /></label>
-          <label class="field" id="fEmail" hidden
-            ><span>Email</span><input id="inEmail" type="email" autocomplete="email"
-          /></label>
           <label class="field"
             ><span>Password</span
             ><input id="inPass" type="password" autocomplete="current-password"
@@ -3135,16 +3132,15 @@
     </div>
     <div id="toast"></div>
     <script>
-      const SUPABASE_URL = 'https://cvbrssntagrlvtkfitkz.supabase.co';
-      const SUPABASE_ANON_KEY = 'sb_publishable_fJQ8RUsTIwJBy55CfbxxGQ_fNkl-WJA';
-      const USE_SB = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
-      // GOOGLE SHEETS SAVE: paste your Apps Script web app URL (ends in /exec) here.
-      // Accounts, progress and the leaderboard are then saved in the Google Sheet
-      // (see google-apps-script.gs). Supabase is then used only for live matches and chat.
+      // GOOGLE SHEETS SAVE: your Apps Script web app URL (ends in /exec).
+      // Accounts, progress and the leaderboard are saved in the Google Sheet (see google-apps-script.gs).
       const SHEETS_API_URL = 'https://script.google.com/macros/s/AKfycbzYGRvS1Deoj16NH2V5glFNsYkPnB6Agnk6tz4P3GfJIcTYLi4FeDVL8P8Zd20tm2OO/exec';
       const USE_SHEETS = !!SHEETS_API_URL;
-      // email login is only used when accounts live in Supabase
-      const AUTH_EMAIL = USE_SB && !USE_SHEETS;
+      // FIREBASE LIVE PLAY: your Firebase Realtime Database URL. It runs online matches and lobby chat.
+      // It looks like https://your-project-default-rtdb.asia-southeast1.firebasedatabase.app
+      const FIREBASE_DB_URL = 'https://wild-jans-default-rtdb.asia-southeast1.firebasedatabase.app';
+      const USE_RT = !!FIREBASE_DB_URL;
+      const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/12.6.0/';
       const $ = (s) => document.querySelector(s);
       const rand = (a, b) => a + Math.random() * (b - a);
       const irand = (a, b) => Math.floor(rand(a, b + 1));
@@ -3722,94 +3718,191 @@
           } catch (e) {}
         },
       };
-      let sb = null;
-      const SupaDB = {
-        uid: null,
-        async register({ username, email, password }) {
-          validUser(username);
-          validPass(password);
-          const taken = await sb.from('profiles').select('id').ilike('username', username).maybeSingle();
-          if (taken.data) throw new Error('That username is already taken');
-          const { data, error } = await sb.auth.signUp({
-            email,
-            password,
-            options: {
-              data: {
-                username,
-              },
-            },
-          });
-          if (error) throw error;
-          if (!data.session) {
-            const e = new Error('Registered — confirm your email');
-            e.ok = true;
-            throw e;
+      /* ---------- Firebase live play (online matches + lobby chat) ----------
+         Gives the game "channels": a presence list (who is here) plus broadcast
+         messages, stored under /rt in the Realtime Database. Payloads travel as
+         JSON text so they arrive exactly as sent. */
+      const PUSH_CHARS = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz';
+      // the time part of a Firebase push key, so messages can be picked by age
+      function pushKeyAt(ms) {
+        let k = '';
+        for (let i = 0; i < 8; i++) {
+          k = PUSH_CHARS.charAt(ms % 64) + k;
+          ms = Math.floor(ms / 64);
+        }
+        return k;
+      }
+      const RT = {
+        db: null,
+        failed: false,
+        connected: false,
+        offset: 0,
+        chans: new Set(),
+        async start() {
+          try {
+            if (!window.firebase) {
+              await loadScript(FIREBASE_SDK + 'firebase-app-compat.js');
+              await loadScript(FIREBASE_SDK + 'firebase-database-compat.js');
+            }
+            const app = firebase.initializeApp({ databaseURL: FIREBASE_DB_URL }, 'wildjans');
+            this.db = app.database();
+          } catch (e) {
+            this.failed = true;
+            console.warn('Live play unavailable:', e);
+            return;
           }
-          return this.ensure(data.user, username);
-        },
-        async login({ email, password }) {
-          const { data, error } = await sb.auth.signInWithPassword({
-            email,
-            password,
+          this.db.ref('.info/serverTimeOffset').on('value', (s) => (this.offset = s.val() || 0));
+          this.db.ref('.info/connected').on('value', (s) => {
+            const was = this.connected;
+            this.connected = !!s.val();
+            if (was !== this.connected) this.chans.forEach((c) => c.onConn(this.connected));
           });
-          if (error) throw error;
-          return this.ensure(data.user);
+          if (profile && !$('#lobby').hidden) netLobbyConnect();
         },
-        async restore() {
-          const { data } = await sb.auth.getSession();
-          return data.session ? this.ensure(data.session.user) : null;
+        now() {
+          return Date.now() + this.offset;
         },
-        async ensure(user, username) {
-          this.uid = user.id;
-          let { data, error } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
-          if (error) throw error;
-          if (!data) {
-            const name =
-              username ||
-              (user.user_metadata && user.user_metadata.username) ||
-              user.email
-                .split('@')[0]
-                .replace(/[^A-Za-z0-9_]/g, '')
-                .slice(0, 16);
-            const r = await sb
-              .from('profiles')
-              .insert({
-                id: user.id,
-                username: name,
-              })
-              .select()
-              .single();
-            if (r.error) throw r.error;
-            data = r.data;
-          }
-          this.uid = user.id;
-          return normalize(data);
+        channel(name, opts) {
+          return new RTChannel(name, opts);
         },
-        async save(p) {
-          const { error } = await sb
-            .from('profiles')
-            .update({
-              pet: p.pet,
-              hat: p.hat,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', this.uid);
-          if (error) throw new Error(error.message);
-        },
-        async leaderboard() {
-          const { data } = await sb
-            .from('profiles')
-            .select('username,trophies,wins')
-            .order('trophies', {
-              ascending: false,
-            })
-            .limit(20);
-          return data || [];
-        },
-        async logout() {
-          await sb.auth.signOut();
+        remove(ch) {
+          if (ch) ch.unsubscribe();
         },
       };
+      class RTChannel {
+        constructor(name, opts) {
+          const o = (opts && opts.config) || {};
+          this.key = (o.presence && o.presence.key) || 'k' + randHex(4);
+          this.self = !!(o.broadcast && o.broadcast.self);
+          this.ref = RT.db.ref('rt/' + name);
+          this.hs = [];
+          this.pres = {};
+          this.mine = null;
+          this.loaded = false;
+          this.live = false;
+          this.gone = false;
+          this.cb = null;
+        }
+        on(type, filter, cb) {
+          this.hs.push({ type, ev: filter && filter.event, cb });
+          return this;
+        }
+        fire(type, ev, arg) {
+          for (const h of this.hs)
+            if (h.type === type && h.ev === ev)
+              try {
+                h.cb(arg);
+              } catch (e) {
+                console.error(e);
+              }
+        }
+        status(st) {
+          if (this.cb && !this.gone) this.cb(st);
+        }
+        subscribe(cb) {
+          this.cb = cb;
+          RT.chans.add(this);
+          const fail = (e) => {
+            console.warn('Live channel error:', e && e.message);
+            this.live = false;
+            this.status('CHANNEL_ERROR');
+          };
+          const b = this.ref.child('b');
+          // tidy up messages left behind by closed tabs
+          b.orderByKey()
+            .endAt(pushKeyAt(RT.now() - 120000))
+            .once(
+              'value',
+              (s) => s.forEach((c) => void c.ref.remove().catch(() => {})),
+              () => {}
+            );
+          this.bq = b.orderByKey().startAt(pushKeyAt(RT.now() - 3000));
+          this.onMsg = (s) => {
+            const m = s.val();
+            if (!m || typeof m.p !== 'string' || (!this.self && m.s === this.key)) return;
+            let payload;
+            try {
+              payload = JSON.parse(m.p);
+            } catch (e) {
+              return;
+            }
+            this.fire('broadcast', m.e, { event: m.e, payload });
+          };
+          this.bq.on('child_added', this.onMsg, fail);
+          this.pref = this.ref.child('p');
+          this.onPres = (s) => {
+            const v = s.val() || {},
+              st = {};
+            for (const k in v)
+              try {
+                st[k] = [JSON.parse(v[k])];
+              } catch (e) {}
+            this.pres = st;
+            const first = !this.loaded;
+            this.loaded = true;
+            this.fire('presence', 'sync');
+            if (first) this.onConn(RT.connected);
+          };
+          this.pref.on('value', this.onPres, fail);
+          this.timer = setTimeout(() => {
+            if (!this.live) this.status('TIMED_OUT');
+          }, 12000);
+          return this;
+        }
+        onConn(up) {
+          if (this.gone || !this.loaded) return;
+          if (up) {
+            if (this.mine) this.writeMe();
+            if (!this.live) {
+              this.live = true;
+              this.status('SUBSCRIBED');
+            }
+          } else if (this.live) {
+            this.live = false;
+            this.status('CHANNEL_ERROR');
+          }
+        }
+        track(obj) {
+          this.mine = JSON.stringify(obj);
+          if (this.pref) this.writeMe();
+          return Promise.resolve('ok');
+        }
+        writeMe() {
+          const me = this.pref.child(this.key);
+          me.onDisconnect().remove();
+          me.set(this.mine).catch((e) => console.warn(e));
+        }
+        presenceState() {
+          return this.pres;
+        }
+        send(msg) {
+          if (this.gone || !msg || msg.type !== 'broadcast') return Promise.resolve('error');
+          const r = this.ref.child('b').push();
+          r.set({
+            e: msg.event,
+            p: JSON.stringify(msg.payload === undefined ? null : msg.payload),
+            s: this.key,
+          }).catch((e) => console.warn(e));
+          // messages are short-lived: everyone listening has them within a second
+          setTimeout(() => r.remove().catch(() => {}), 15000);
+          return Promise.resolve('ok');
+        }
+        unsubscribe() {
+          if (this.gone) return;
+          this.gone = true;
+          clearTimeout(this.timer);
+          RT.chans.delete(this);
+          if (this.bq) this.bq.off('child_added', this.onMsg);
+          if (this.pref) {
+            this.pref.off('value', this.onPres);
+            if (this.mine) {
+              const me = this.pref.child(this.key);
+              me.onDisconnect().cancel();
+              me.remove().catch(() => {});
+            }
+          }
+        }
+      }
       const SheetDB = {
         skey: 'wildjans_sheet_session',
         sess: null,
@@ -3908,7 +4001,7 @@
           if (s) this.call('logout', s).catch(() => {});
         },
       };
-      const DB = USE_SHEETS ? SheetDB : USE_SB ? SupaDB : LocalDB;
+      const DB = USE_SHEETS ? SheetDB : LocalDB;
       async function saveProfile(strict) {
         if (!profile || profile.guest) return;
         try {
@@ -9597,7 +9690,7 @@
         $('#emoteMenu').appendChild(b);
       });
       function canChat() {
-        return profile && !profile.guest && USE_SB;
+        return profile && !profile.guest && USE_RT;
       }
       function openGameChat() {
         if (!G.online) {
@@ -10895,7 +10988,7 @@
       function netId() {
         if (!NET.myId) {
           if (!profile.gid) profile.gid = 'g' + randHex(4);
-          const base = (!profile.guest && SupaDB.uid) || profile.gid;
+          const base = ((!profile.guest && profile.username) || profile.gid).replace(/[^A-Za-z0-9_]/g, '') || profile.gid;
           NET.myId = String(base).slice(0, 12) + '-' + randHex(3);
         }
         return NET.myId;
@@ -10910,13 +11003,13 @@
         });
       }
       function netLobbyConnect() {
-        if (!USE_SB || !sb) return;
+        if (!RT.db) return;
         if (NET.lobby) {
           if (NET.lobbyReady && !NET.q && !NET.match) netTrackStatus('idle');
           return;
         }
         netId();
-        const ch = sb.channel('wj-lobby', {
+        const ch = RT.channel('wj-lobby', {
           config: {
             presence: {
               key: NET.myId,
@@ -10950,6 +11043,7 @@
           .subscribe((st) => {
             if (st === 'SUBSCRIBED') {
               NET.lobbyReady = true;
+              NET.lobbyErr = false;
               renderLobbyChat();
               netTrackStatus(
                 NET.q ? 'queue' : 'idle',
@@ -10959,8 +11053,11 @@
                     }
                   : null
               );
-            } else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT' || st === 'CLOSED')
+            } else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT' || st === 'CLOSED') {
               NET.lobbyReady = false;
+              // the client keeps retrying on its own; remember the failure so players get a clear message
+              if (st !== 'CLOSED') NET.lobbyErr = true;
+            }
           });
         NET.lobby = ch;
       }
@@ -10968,7 +11065,7 @@
         stopQueue(true);
         netLeaveMatch();
         if (NET.lobby) {
-          sb.removeChannel(NET.lobby);
+          RT.remove(NET.lobby);
           NET.lobby = null;
         }
         NET.lobbyReady = false;
@@ -11000,13 +11097,23 @@
       }
       function startQueue(mode, room) {
         Snd.init();
-        if (!USE_SB || !sb) {
-          toast('Online play needs Supabase (see SUPABASE CONFIG in the file).');
+        if (!RT.db) {
+          toast(
+            !USE_RT
+              ? 'Online play needs Firebase (see FIREBASE_DB_URL in the file).'
+              : RT.failed
+                ? '⚠️ Could not load the online game service. Check your internet and reload.'
+                : 'Connecting to the game server… try again in a moment.'
+          );
           return;
         }
         if (!NET.lobbyReady) {
           netLobbyConnect();
-          toast('Connecting to the game server… try again in a moment.');
+          toast(
+            NET.lobbyErr
+              ? '⚠️ The online game server is offline right now. Play vs bots for now and try online again later.'
+              : 'Connecting to the game server… try again in a moment.'
+          );
           return;
         }
         if (NET.q || NET.match) return;
@@ -11125,7 +11232,7 @@
         NET.started = false;
         NET.intent = null;
         NET.firedTurn = -1;
-        const ch = sb.channel('wj-m-' + m.matchId, {
+        const ch = RT.channel('wj-m-' + m.matchId, {
           config: {
             presence: {
               key: NET.myId,
@@ -11295,7 +11402,7 @@
         clearTimeout(NET.readyTimer);
         clearTimeout(NET.startTimer);
         if (NET.mch) {
-          sb.removeChannel(NET.mch);
+          RT.remove(NET.mch);
           NET.mch = null;
         }
         NET.match = null;
@@ -11523,9 +11630,7 @@
         if (!lobbyChat.length) {
           const d = document.createElement('div');
           d.className = 'sys';
-          d.textContent = USE_SB
-            ? 'No messages yet. Say hi! 👋'
-            : 'Chat needs the online (Supabase) mode.';
+          d.textContent = USE_RT ? 'No messages yet. Say hi! 👋' : 'Chat is not available in offline mode.';
           log.appendChild(d);
         }
         for (const m of lobbyChat) {
@@ -11548,7 +11653,7 @@
         $('#chatForm button').disabled = !ok;
         inp.placeholder = ok
           ? 'Say hi to everyone…'
-          : USE_SB
+          : USE_RT
             ? '🔒 Register to unlock chat'
             : 'Chat unavailable offline';
       }
@@ -11571,7 +11676,7 @@
           return;
         }
         if (!NET.lobbyReady) {
-          toast('Still connecting to chat…');
+          toast(NET.lobbyErr ? '⚠️ Chat is offline right now (the online server cannot be reached).' : 'Still connecting to chat…');
           return;
         }
         const text = cleanChat($('#chatIn').value);
@@ -13374,27 +13479,6 @@
         };
       }
       const Econ = {
-        server() {
-          return DB === SupaDB && !!sb && !!profile && !profile.guest;
-        },
-        async rpc(fn, args) {
-          const { data, error } = await sb.rpc(fn, args || {});
-          if (error) {
-            if (/function .* does not exist|Could not find the function/i.test(error.message))
-              throw new Error('Server not updated yet — run supabase-setup.sql in Supabase.');
-            throw new Error(error.message);
-          }
-          return data;
-        },
-        apply(row) {
-          if (row) {
-            const keep = {
-              guest: profile.guest,
-              gid: profile.gid,
-            };
-            Object.assign(profile, normalize(row), keep);
-          }
-        },
         localRoll() {
           const p = profile;
           if (p.pass_season !== seasonId()) {
@@ -13411,23 +13495,9 @@
             };
         },
         async refresh() {
-          if (this.server()) {
-            try {
-              this.apply(await this.rpc('wj_state'));
-            } catch (e) {
-              console.warn(e);
-            }
-          } else this.localRoll();
+          this.localRoll();
         },
         async buy(id) {
-          if (this.server()) {
-            this.apply(
-              await this.rpc('wj_buy', {
-                item: id,
-              })
-            );
-            return;
-          }
           const price = itemPrice(id);
           if (price == null) throw new Error('This item cannot be bought');
           const key = id.startsWith('pet:') ? id.slice(4) : id;
@@ -13438,22 +13508,6 @@
           await saveProfile();
         },
         async matchResult(r) {
-          if (this.server()) {
-            const d = await this.rpc('wj_match_result', {
-              p_place: r.place,
-              p_players: r.players,
-              p_score: Math.round(r.score),
-              p_kills: r.kills,
-              p_online: !!r.online,
-              p_crates: r.crates | 0,
-            });
-            this.apply(d.profile);
-            return {
-              coins: d.coins,
-              trophies: d.trophies,
-              xp: d.xp,
-            };
-          }
           this.localRoll();
           const x = matchRewards(r),
             p = profile,
@@ -13491,33 +13545,17 @@
           };
         },
         async forfeit() {
-          if (this.server()) {
-            this.apply(await this.rpc('wj_forfeit'));
-            return;
-          }
           profile.games++;
           profile.trophies = Math.max(0, profile.trophies - 3);
           await saveProfile();
         },
         async daily() {
-          if (this.server()) {
-            this.apply(await this.rpc('wj_claim_daily'));
-            return;
-          }
           if (profile.last_daily === utcDate()) throw new Error('Daily gift already claimed today');
           profile.coins += 100;
           profile.last_daily = utcDate();
           await saveProfile();
         },
         async claimMission(slot) {
-          if (this.server()) {
-            this.apply(
-              await this.rpc('wj_claim_mission', {
-                p_slot: slot,
-              })
-            );
-            return;
-          }
           this.localRoll();
           const m = profile.missions,
             def = missionDef(slot, m.d);
@@ -13529,14 +13567,6 @@
           await saveProfile();
         },
         async claimTier(t) {
-          if (this.server()) {
-            this.apply(
-              await this.rpc('wj_claim_tier', {
-                p_tier: t,
-              })
-            );
-            return;
-          }
           this.localRoll();
           if (profile.xp < t * XP_PER_TIER) throw new Error('Tier not reached yet');
           if (profile.pass_claimed.includes(t)) throw new Error('Tier already claimed');
@@ -14021,18 +14051,6 @@
         async hatch(egg) {
           const E = EGGS[egg];
           if (!E) throw new Error('Unknown egg');
-          if (this.server()) {
-            const d = await this.rpc('wj_hatch_egg', {
-              p_egg: egg,
-            });
-            this.apply(d.profile);
-            return {
-              pet: d.pet,
-              shiny: d.shiny,
-              isNew: d.is_new,
-              refund: d.refund,
-            };
-          }
           if (profile.coins < E.price) throw new Error('Not enough coins');
           profile.coins -= E.price;
           let roll = Math.random() * 100,
@@ -14064,14 +14082,6 @@
           };
         },
         async claimAch(id) {
-          if (this.server()) {
-            this.apply(
-              await this.rpc('wj_claim_ach', {
-                p_id: id,
-              })
-            );
-            return;
-          }
           const a = ACH_BY_ID[id];
           if (!a || profile.unlocks.includes('ach:' + id)) throw new Error('Already claimed');
           if (achStat(a.stat) < a.goal) throw new Error('Not complete yet');
@@ -14080,14 +14090,6 @@
           await saveProfile();
         },
         async claimGroup(gp) {
-          if (this.server()) {
-            this.apply(
-              await this.rpc('wj_claim_group', {
-                p_grp: gp,
-              })
-            );
-            return;
-          }
           if (!claimableGroups().includes(gp)) throw new Error('Collect every pet in this group first');
           profile.unlocks.push('col:' + gp);
           profile.coins += GROUP_REWARD;
@@ -14686,8 +14688,6 @@
         $('#tabLogin').classList.toggle('on', !reg);
         $('#tabReg').classList.toggle('on', reg);
         $('#fPass2').hidden = !reg;
-        $('#fUser').hidden = AUTH_EMAIL && !reg;
-        $('#fEmail').hidden = !AUTH_EMAIL;
         $('#authSubmit').textContent = reg ? 'CREATE ACCOUNT' : 'LOG IN';
         $('#inPass').autocomplete = reg ? 'new-password' : 'current-password';
         authMsg('');
@@ -14705,19 +14705,16 @@
         e.preventDefault();
         Snd.init();
         const username = $('#inUser').value.trim(),
-          email = $('#inEmail').value.trim(),
           password = $('#inPass').value;
         const btn = $('#authSubmit');
         btn.disabled = true;
         authMsg(regMode ? 'Creating your account…' : 'Logging in…');
         try {
           if (regMode && password !== $('#inPass2').value) throw new Error('Passwords do not match');
-          if ((!AUTH_EMAIL || regMode) && !username) throw new Error('Enter a username');
-          if (AUTH_EMAIL && !email) throw new Error('Enter your email');
+          if (!username) throw new Error('Enter a username');
           if (regMode) {
             profile = await DB.register({
               username,
-              email,
               password,
             });
             $('#inPass').value = '';
@@ -14729,7 +14726,6 @@
           } else {
             profile = await DB.login({
               username,
-              email,
               password,
             });
             $('#inPass').value = '';
@@ -14737,19 +14733,7 @@
           }
           openLobby();
         } catch (err) {
-          if (err && err.ok) {
-            setAuthMode(false);
-            $('#inPass').value = '';
-            $('#inPass2').value = '';
-            authMsg(
-              '✅ Successfully registered! Check your email (' +
-                email +
-                ') to confirm, then log in here.',
-              'ok'
-            );
-            toast('🎉 Successfully registered! Confirm your email, then log in.');
-            Snd.win();
-          } else authMsg((err && err.message) || String(err), 'err');
+          authMsg((err && err.message) || String(err), 'err');
         }
         btn.disabled = false;
       };
@@ -14782,9 +14766,9 @@
         $('#setMap').value = settings.map;
         $('#setMins').value = settings.mins;
         $('#setTurn').value = settings.turn;
-        $('#playOnline').disabled = !USE_SB;
-        $('#roomBtn').disabled = !USE_SB;
-        if (!USE_SB) $('#lbOnline').textContent = '—';
+        $('#playOnline').disabled = !USE_RT;
+        $('#roomBtn').disabled = !USE_RT;
+        if (!USE_RT) $('#lbOnline').textContent = '—';
         renderLobby();
         loadLeaderboard();
         renderLobbyChat();
@@ -14801,7 +14785,7 @@
           'LV ' +
           level(profile) +
           ' · ' +
-          (profile.guest ? 'GUEST (progress not saved)' : USE_SB || USE_SHEETS ? 'ONLINE MEMBER' : 'MEMBER');
+          (profile.guest ? 'GUEST (progress not saved)' : USE_SHEETS ? 'ONLINE MEMBER' : 'MEMBER');
         $('#stWins').textContent = profile.wins;
         $('#stGames').textContent = profile.games;
         $('#stKills').textContent = profile.kills;
@@ -14817,9 +14801,9 @@
         $('#wardrobeBtn').textContent = '👕 WARDROBE (' + owned + ')';
         $('#petsCount').textContent = ownedPets().length + '/' + PETS.length;
         $('#buyBtn').hidden = true;
-        $('#playOnline').disabled = !USE_SB;
+        $('#playOnline').disabled = !USE_RT;
         $('#playBots').disabled = false;
-        $('#roomBtn').disabled = !USE_SB;
+        $('#roomBtn').disabled = !USE_RT;
         renderPets();
       }
       async function loadLeaderboard() {
@@ -15166,18 +15150,13 @@
       (async function init() {
         GFX.load();
         $('#dbNote').textContent = USE_SHEETS
-          ? '☁️ Online accounts saved in Google Sheets. Registered players can chat and play live matches.'
-          : USE_SB
-            ? '☁️ Online accounts powered by Supabase. Registered players can chat and play live matches.'
-            : '💾 Accounts are saved in this browser. Guests can play instantly but progress is not saved.';
+          ? '☁️ Accounts are saved in Google Sheets.' +
+            (USE_RT ? ' Registered players can chat and play live matches.' : '')
+          : '💾 Accounts are saved in this browser. Guests can play instantly but progress is not saved.';
         setAuthMode(false);
+        // live play loads in the background, so a slow connection never blocks logging in
+        if (USE_RT) RT.start();
         try {
-          if (USE_SB) {
-            await loadScript(
-              'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.116.0/dist/umd/supabase.js'
-            );
-            sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-          }
           profile = await DB.restore();
         } catch (e) {
           console.error(e);
